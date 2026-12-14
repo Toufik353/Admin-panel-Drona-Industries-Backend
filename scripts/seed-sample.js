@@ -14,7 +14,9 @@ import { config } from '../src/config.js';
 import { pool, query } from '../src/db.js';
 import { accessTokenFor } from '../src/services/sessions.js';
 
-if (config.env === 'production') throw new Error('Sample data is for development only.');
+// On a hosted (production) instance this only runs when explicitly switched on, see src/index.js.
+const hosted = config.isProd;
+if (hosted && process.env.SEED_SAMPLE_ON_START !== '1') throw new Error('Sample data is not loaded in production unless SEED_SAMPLE_ON_START=1.');
 
 const base = `http://localhost:${config.port}/api`;
 const loginFile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.sample-login');
@@ -33,13 +35,17 @@ async function call(method, route, { token, body, form } = {}) {
 }
 
 const { rows: existing } = await query('SELECT count(*)::int AS n FROM dealers');
-if (existing[0].n > 0) throw new Error('This database already has dealers; sample data is only loaded into an empty one.');
+if (existing[0].n > 0) {
+  console.log('[seed] dealers already exist; sample data is only loaded into an empty database.');
+  await pool.end();
+  process.exit(hosted ? 0 : 1);
+}
 
 // --- owner -----------------------------------------------------------------------------------
 const { needsSetup } = await call('GET', '/admin/auth/setup-status');
 let token;
-if (needsSetup) {
-  // Empty database: create a sample owner so there is an account to sign in with.
+if (needsSetup && !hosted) {
+  // Empty development database: create a sample owner so there is an account to sign in with.
   const login = { email: 'owner@example.test', password: newPassword() };
   await call('POST', '/admin/auth/setup', { body: { name: 'Sample Owner', ...login } });
   fs.writeFileSync(loginFile, `${JSON.stringify(login, null, 2)}\n`, { mode: 0o600 });
@@ -100,7 +106,8 @@ for (const [businessName, fullName, businessType, city, state, pinCode, daysAgo,
     logins = (n % 3) + 1;
     for (let i = 0; i < logins; i++) await call('POST', '/dealer/auth/login', { body: { identifier: email, password } });
   }
-  if (n % 5 === 0) {
+  // Skipped when hosted: uploads there do not survive a redeploy.
+  if (n % 5 === 0 && !hosted) {
     const form = new FormData();
     form.append('file', new Blob([samplePdf], { type: 'application/pdf' }), 'gst-certificate-sample.pdf');
     form.append('label', 'GST certificate (sample file)');
@@ -168,5 +175,8 @@ if (workbook) {
   }
 }
 
-console.log(`Loaded ${n} sample dealers and ${lists} price list(s).${needsSetup ? ` Owner sign-in details: ${loginFile}` : ''}`);
+// Lets the operator import a price list workbook from their own machine right after a hosted load,
+// without the workbook having to live in the repository. The token expires within minutes.
+if (hosted && process.env.SEED_PRINT_TOKEN === '1') console.log(`[seed] short-lived import token: ${token}`);
+console.log(`Loaded ${n} sample dealers and ${lists} price list(s).${needsSetup && !hosted ? ` Owner sign-in details: ${loginFile}` : ''}`);
 await pool.end();

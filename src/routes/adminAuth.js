@@ -59,9 +59,9 @@ async function startSession(req, res, admin) {
 
 const emailSchema = z.string().trim().toLowerCase().email('Enter a valid email address.').max(200);
 
-// First-run setup: only works while no admin account exists -------------------
+// First-run setup: only works while no owner account exists -------------------
 router.get('/setup-status', async (req, res) => {
-  const { rows } = await query('SELECT count(*)::int AS n FROM admin_users');
+  const { rows } = await query("SELECT count(*)::int AS n FROM admin_users WHERE role = 'owner'");
   res.json({ needsSetup: rows[0].n === 0, requiresSetupToken: config.isProd });
 });
 
@@ -81,7 +81,7 @@ router.post('/setup', authLimiter, async (req, res) => {
   const passwordHash = await hashPassword(body.password);
   const admin = await withTransaction(async (db) => {
     await db.query('LOCK TABLE admin_users IN EXCLUSIVE MODE');
-    const { rows: existing } = await db.query('SELECT 1 FROM admin_users LIMIT 1');
+    const { rows: existing } = await db.query("SELECT 1 FROM admin_users WHERE role = 'owner' LIMIT 1");
     if (existing.length) throw forbidden('Setup has already been completed.');
     const { rows } = await db.query(
       `INSERT INTO admin_users (name, email, password_hash, role, last_login_at)
