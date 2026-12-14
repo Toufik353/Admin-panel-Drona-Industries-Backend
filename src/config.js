@@ -13,7 +13,8 @@ const schema = z.object({
   PORT: z.coerce.number().int().positive().default(4000),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
-  WEB_APP_URL: z.string().url().default('http://localhost:5173'),
+  // Render sets RENDER_EXTERNAL_URL to the service's public address.
+  WEB_APP_URL: z.string().url().default(process.env.RENDER_EXTERNAL_URL || 'http://localhost:5173'),
   UPLOAD_DIR: z.string().default('./uploads'),
   SETUP_TOKEN: z.preprocess(blankToUndefined, z.string().min(16).optional()),
   SMTP_HOST: z.preprocess(blankToUndefined, z.string().optional()),

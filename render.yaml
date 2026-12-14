@@ -1,0 +1,35 @@
+# Render Blueprint: one free web service that serves the API and the admin portal, plus PostgreSQL.
+databases:
+  - name: drona-dealer-admin-db
+    plan: free
+    region: singapore
+    postgresMajorVersion: "16"
+
+services:
+  - type: web
+    name: drona-dealer-admin
+    runtime: node
+    plan: free
+    region: singapore
+    # The portal lives in its own repository; build it into ./web so this service can serve it.
+    buildCommand: >-
+      npm ci &&
+      rm -rf web &&
+      git clone --depth 1 https://github.com/Toufik353/Admin-panel-Drona-Industries.git web &&
+      cd web && npm ci --include=dev && npm run build
+    startCommand: node src/index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: drona-dealer-admin-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      # Needed once, on the setup screen, to create the first owner account.
+      - key: SETUP_TOKEN
+        generateValue: true
