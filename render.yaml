@@ -30,6 +30,3 @@ services:
           property: connectionString
       - key: JWT_SECRET
         generateValue: true
-      # Needed once, on the setup screen, to create the first owner account.
-      - key: SETUP_TOKEN
-        generateValue: true

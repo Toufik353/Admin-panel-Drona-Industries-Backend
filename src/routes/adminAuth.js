@@ -62,7 +62,7 @@ const emailSchema = z.string().trim().toLowerCase().email('Enter a valid email a
 // First-run setup: only works while no owner account exists -------------------
 router.get('/setup-status', async (req, res) => {
   const { rows } = await query("SELECT count(*)::int AS n FROM admin_users WHERE role = 'owner'");
-  res.json({ needsSetup: rows[0].n === 0, requiresSetupToken: config.isProd });
+  res.json({ needsSetup: rows[0].n === 0, requiresSetupToken: config.isProd && !!config.setupToken });
 });
 
 router.post('/setup', authLimiter, async (req, res) => {
@@ -75,7 +75,8 @@ router.post('/setup', authLimiter, async (req, res) => {
     }),
     req.body,
   );
-  if (config.isProd && (!config.setupToken || body.setupToken !== config.setupToken)) {
+  // The token is only enforced when SETUP_TOKEN is set. Without it, the first visitor can create the owner.
+  if (config.isProd && config.setupToken && body.setupToken !== config.setupToken) {
     throw forbidden('A valid setup token is required.');
   }
   const passwordHash = await hashPassword(body.password);
