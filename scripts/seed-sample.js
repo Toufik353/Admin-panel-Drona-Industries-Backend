@@ -175,8 +175,5 @@ if (workbook) {
   }
 }
 
-// Lets the operator import a price list workbook from their own machine right after a hosted load,
-// without the workbook having to live in the repository. The token expires within minutes.
-if (hosted && process.env.SEED_PRINT_TOKEN === '1') console.log(`[seed] short-lived import token: ${token}`);
 console.log(`Loaded ${n} sample dealers and ${lists} price list(s).${needsSetup && !hosted ? ` Owner sign-in details: ${loginFile}` : ''}`);
 await pool.end();
