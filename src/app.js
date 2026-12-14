@@ -48,8 +48,11 @@ export function createApp() {
   app.use('/api', notFoundHandler);
 
   // In production the built portal is served by this same process.
-  const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');
-  if (config.isProd && fs.existsSync(webDist)) {
+  // The portal lives next to this folder in the monorepo layout, or inside it (./web) when the
+  // host builds it from the separate frontend repository.
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const webDist = ['../web/dist', '../../web/dist'].map((p) => path.resolve(here, p)).find((p) => fs.existsSync(p));
+  if (config.isProd && webDist) {
     app.use(express.static(webDist, { index: false, maxAge: '1h' }));
     app.get('/{*path}', (req, res) => res.sendFile(path.join(webDist, 'index.html')));
   }
