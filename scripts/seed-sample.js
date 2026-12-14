@@ -5,7 +5,7 @@
 //
 //   node scripts/seed-sample.js ["/path/to/PRICE LIST.xlsx"]
 //
-// The API must be running. Refuses to run in production or on a database that already has dealers.
+// The API must be running. Dealers are added only to an empty database, and orders only where none exist.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,11 +34,15 @@ async function call(method, route, { token, body, form } = {}) {
   return text ? JSON.parse(text) : null;
 }
 
-const { rows: existing } = await query('SELECT count(*)::int AS n FROM dealers');
-if (existing[0].n > 0) {
-  console.log('[seed] dealers already exist; sample data is only loaded into an empty database.');
+// Dealers are only added to an empty database; orders and benefits only where there are none yet.
+const { rows: existing } = await query(
+  'SELECT (SELECT count(*)::int FROM dealers) AS dealers, (SELECT count(*)::int FROM orders) AS orders',
+);
+const haveDealers = existing[0].dealers > 0;
+if (haveDealers && existing[0].orders > 0) {
+  console.log('[seed] dealers and orders already exist; nothing to load.');
   await pool.end();
-  process.exit(hosted ? 0 : 1);
+  process.exit(0);
 }
 
 // --- owner -----------------------------------------------------------------------------------
@@ -86,7 +90,7 @@ const DEALERS = [
 const samplePdf = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
 
 let n = 0;
-for (const [businessName, fullName, businessType, city, state, pinCode, daysAgo, outcome] of DEALERS) {
+for (const [businessName, fullName, businessType, city, state, pinCode, daysAgo, outcome] of haveDealers ? [] : DEALERS) {
   const email = `${businessName.toLowerCase().replace(/[^a-z]+/g, '.').replace(/\.$/, '')}@example.test`;
   const { dealer, credentials } = await call('POST', '/admin/dealers', {
     token,
@@ -175,5 +179,115 @@ if (workbook) {
   }
 }
 
-console.log(`Loaded ${n} sample dealers and ${lists} price list(s).${needsSetup && !hosted ? ` Owner sign-in details: ${loginFile}` : ''}`);
+// --- orders, credit, benefits ---------------------------------------------------------------
+// Needs a published price list. Dealers act through the same API the mobile app uses.
+const BENEFITS = [
+  ['bronze', 'gift', 'Tea set', 'Bone china · 6 cups & saucers', 'टी सेट', 'बोन चाइना · 6 कप-प्लेट'],
+  ['bronze', 'voucher', '₹1,000 gift voucher', 'Shopping voucher, once a year', '₹1,000 गिफ़्ट वाउचर', 'शॉपिंग वाउचर, साल में एक बार'],
+  ['gold', 'gift', 'Dinner set', '32 pieces, for 6 people', 'डिनर सेट', '32 पीस, 6 लोगों के लिए'],
+  ['gold', 'trip', 'Goa trip for 2', '3 nights · hotel & flights', 'गोवा यात्रा, 2 लोग', '3 रात · होटल और फ़्लाइट'],
+  ['gold', 'voucher', '₹5,000 gift voucher', 'Shopping voucher, once a year', '₹5,000 गिफ़्ट वाउचर', 'शॉपिंग वाउचर, साल में एक बार'],
+  ['platinum', 'trip', 'Dubai trip for 2', '4 nights · overseas', 'दुबई यात्रा, 2 लोग', '4 रात · विदेश'],
+  ['platinum', 'trip', 'Kashmir trip for 2', '5 nights · hotel & flights', 'कश्मीर यात्रा, 2 लोग', '5 रात · होटल और फ़्लाइट'],
+  ['platinum', 'voucher', '₹15,000 gift voucher', 'Shopping voucher, once a year', '₹15,000 गिफ़्ट वाउचर', 'शॉपिंग वाउचर, साल में एक बार'],
+];
+let orderCount = 0;
+const { rows: buyers } = await query(
+  `SELECT * FROM dealers WHERE status = 'active' AND password_hash IS NOT NULL AND NOT must_change_password ORDER BY created_at`,
+);
+const { rows: published } = await query(`SELECT 1 FROM price_lists WHERE status = 'published' AND effective_from <= current_date`);
+if (!published.length || !buyers.length) {
+  console.log('[seed] no published price list (or no active dealers) yet, so no sample orders were added.');
+} else {
+  const { rows: haveBenefits } = await query('SELECT 1 FROM benefits LIMIT 1');
+  if (!haveBenefits.length) {
+    for (const [levelKey, kind, title, description, titleHi, descriptionHi] of BENEFITS) {
+      await call('POST', '/admin/rewards/benefits', { token, body: { levelKey, kind, title, description, titleHi, descriptionHi } });
+    }
+  }
+  const dealerToken = (d) => accessTokenFor('dealer', d);
+  const { priceList } = await call('GET', '/dealer/price-list', { token: dealerToken(buyers[0]) });
+  // Every product with its largest priced pack, so order values look realistic.
+  const products = priceList.sections.flatMap((sec) =>
+    sec.items.filter((i) => i.kind === 'item').map((i) => ({ id: i.id, packs: sec.packSizes.filter((p) => i.prices[p] !== undefined) })),
+  ).filter((p) => p.packs.length);
+  const METHODS = ['credit', 'upi', 'bank', 'cod', 'credit'];
+  // How far each order has got: [status steps to apply, paid?]
+  const STAGES = [
+    [['confirmed', 'dispatched', 'delivered'], true],
+    [['confirmed', 'dispatched', 'delivered'], true],
+    [['confirmed', 'dispatched'], false],
+    [['confirmed'], false],
+    [[], false],
+  ];
+  let k = 0;
+  for (const [b, dealer] of buyers.entries()) {
+    const tok = dealerToken(dealer);
+    // The first dealer buys the most, the next few a fair amount, the rest a little.
+    const scale = b === 0 ? 14 : b < 4 ? 5 : 1;
+    await call('PUT', `/admin/orders/credit-limit/${dealer.id}`, { token, body: { creditLimit: b === 0 ? 500000 : b < 4 ? 300000 : 100000 } });
+    const howMany = b === 0 ? 5 : 1 + (b % 4);
+    for (let i = 0; i < howMany; i++) {
+      const items = [];
+      for (let j = 0; j < 2 + ((b + i) % 3); j++) {
+        const p = products[(b * 37 + i * 11 + j * 7) % products.length];
+        items.push({ itemId: p.id, packSize: p.packs[j % Math.min(2, p.packs.length)], quantity: (1 + ((b + i + j) % 4)) * scale });
+      }
+      let method = METHODS[(b + i) % METHODS.length];
+      let placed;
+      try {
+        placed = await call('POST', '/dealer/orders', { token: tok, body: { items, paymentMethod: method } });
+      } catch (err) {
+        if (!String(err.message).includes('insufficient_credit')) throw err;
+        method = 'bank';
+        placed = await call('POST', '/dealer/orders', { token: tok, body: { items, paymentMethod: method } });
+      }
+      const id = placed.order.id;
+      // The newest order of each dealer is the least far along.
+      const age = howMany - 1 - i;
+      const [steps, paid] = STAGES[Math.max(0, STAGES.length - 1 - age * 2 - (k % 2))];
+      const cancel = k === 7;
+      if (cancel) {
+        await call('POST', `/admin/orders/${id}/status`, { token, body: { status: 'cancelled', note: 'Sample: dealer asked to cancel' } });
+      } else {
+        for (const status of steps) {
+          await call('POST', `/admin/orders/${id}/status`, {
+            token, body: { status, ...(status === 'dispatched' ? { note: `LR ${4400 + k}, sample transporter` } : {}) },
+          });
+        }
+        if (paid || method === 'upi') await call('POST', `/admin/orders/${id}/payment`, { token, body: { status: 'paid', note: 'Sample entry' } });
+      }
+      // Spread the orders over the last two months.
+      const daysAgo = Math.min(58, age * 13 + (b % 3) + steps.length * 2);
+      await query(
+        `UPDATE orders SET placed_at = placed_at - make_interval(days => $2),
+                confirmed_at = confirmed_at - make_interval(days => greatest($2 - 1, 0)),
+                dispatched_at = dispatched_at - make_interval(days => greatest($2 - 2, 0)),
+                delivered_at = delivered_at - make_interval(days => greatest($2 - 5, 0)),
+                payment_due_on = payment_due_on - $2::int
+          WHERE id = $1`,
+        [id, daysAgo],
+      );
+      await query(
+        `UPDATE audit_logs SET created_at = created_at - make_interval(days => $2)
+          WHERE action LIKE 'order.%' AND summary LIKE '%' || $1 || '%'`,
+        [placed.order.orderNo, Math.max(daysAgo - 1, 0)],
+      );
+      orderCount += 1;
+      k += 1;
+    }
+    // Some dealers ask for a benefit their level has unlocked.
+    if (b % 2 === 0) {
+      const { benefits } = await call('GET', '/dealer/rewards', { token: tok });
+      const open = benefits.filter((x) => x.unlocked && !x.request);
+      const pick = open[open.length - 1];
+      if (pick) {
+        const { request } = await call('POST', `/dealer/benefits/${pick.id}/request`, { token: tok });
+        if (b % 4 === 0 && b > 0) await call('POST', `/admin/rewards/requests/${request.id}/status`, { token, body: { status: 'approved' } });
+      }
+    }
+  }
+}
+
+console.log(`Loaded ${n} sample dealers, ${orderCount} orders and ${lists} price list(s).${needsSetup && !hosted ? ` Owner sign-in details: ${loginFile}` : ''}`);
 await pool.end();

@@ -13,9 +13,12 @@ import accountRoutes from './routes/account.js';
 import adminAuthRoutes, { makeAuthLimiter } from './routes/adminAuth.js';
 import adminDealerRoutes from './routes/adminDealers.js';
 import adminInsightRoutes from './routes/adminInsights.js';
+import adminOrderRoutes from './routes/adminOrders.js';
+import adminRewardRoutes from './routes/adminRewards.js';
 import adminPriceListRoutes from './routes/adminPriceLists.js';
 import adminUserRoutes from './routes/adminUsers.js';
 import dealerAppRoutes from './routes/dealerApp.js';
+import dealerOrderRoutes from './routes/dealerOrders.js';
 
 export function createApp() {
   const app = express();
@@ -37,6 +40,8 @@ export function createApp() {
   app.use('/api/admin/dealers', requireAdmin, adminDealerRoutes);
   app.use('/api/admin/price-lists', requireAdmin, adminPriceListRoutes);
   app.use('/api/admin/users', requireAdmin, requireRole('owner'), adminUserRoutes);
+  app.use('/api/admin/orders', requireAdmin, adminOrderRoutes);
+  app.use('/api/admin/rewards', requireAdmin, adminRewardRoutes);
   app.use('/api/admin', requireAdmin, adminInsightRoutes);
 
   // Invitation / password-reset links (admins and dealers)
@@ -44,6 +49,7 @@ export function createApp() {
 
   // Dealer mobile application
   app.use('/api/dealer', dealerAppRoutes);
+  app.use('/api/dealer', dealerOrderRoutes);
 
   app.use('/api', notFoundHandler);
 

@@ -300,6 +300,146 @@ test('suspending a dealer cuts off mobile access immediately', async () => {
   dealer1Session = back.body;
 });
 
+test('dealer app ordering, credit, payments, levels and benefits', async () => {
+  const d = { token: dealer1Session.accessToken };
+  const o = { token: ownerToken };
+  const list = (await api('GET', '/api/dealer/price-list', d)).body.priceList;
+  const [white, , black] = list.sections[0].items;
+  const thinner = list.sections[1].items[0];
+
+  // Starts at the first level with no credit.
+  const start = await api('GET', '/api/dealer/rewards', d);
+  assert.equal(start.status, 200);
+  assert.equal(start.body.level.key, 'bronze');
+  assert.deepEqual(start.body.credit, { limit: 0, used: 0, available: 0 });
+
+  // Validation: empty order, unknown pack, credit without a limit.
+  assert.equal((await api('POST', '/api/dealer/orders', { ...d, body: { items: [], paymentMethod: 'upi' } })).status, 400);
+  const badPack = await api('POST', '/api/dealer/orders', {
+    ...d, body: { items: [{ itemId: white.id, packSize: '999 Lt.', quantity: 1 }], paymentMethod: 'upi' },
+  });
+  assert.equal(badPack.body.error.code, 'price_list_changed');
+  const noCredit = await api('POST', '/api/dealer/orders', {
+    ...d, body: { items: [{ itemId: thinner.id, packSize: '5 Lt.', quantity: 10 }], paymentMethod: 'credit' },
+  });
+  assert.equal(noCredit.body.error.code, 'insufficient_credit');
+
+  // Prices come from the server's price list, including text cells such as "5000 (25kg)".
+  const placed = await api('POST', '/api/dealer/orders', {
+    ...d,
+    body: {
+      items: [
+        { itemId: white.id, packSize: '20 Lt.', quantity: 1 },
+        { itemId: white.id, packSize: '20 Lt.', quantity: 1 },
+        { itemId: black.id, packSize: '20 Lt.', quantity: 1 },
+      ],
+      paymentMethod: 'upi',
+    },
+  });
+  assert.equal(placed.status, 201);
+  const order1 = placed.body.order;
+  assert.match(order1.orderNo, /^DR-\d+$/);
+  assert.deepEqual([order1.subtotal, order1.gstAmount, order1.total], [19700, 3546, 23246]);
+  assert.deepEqual(order1.items.map((i) => [i.code, i.quantity, i.unitPrice]), [['01A', 2, 7350], ['01B', 1, 5000]]);
+  // No payment gateway: a UPI order stays due until an admin records the money.
+  assert.deepEqual([order1.status, order1.payment.status], ['placed', 'due']);
+
+  // Credit limit is set by an admin and enforced.
+  const limit = await api('PUT', `/api/admin/orders/credit-limit/${dealer1.id}`, { ...o, body: { creditLimit: 30000 } });
+  assert.equal(limit.body.credit.available, 30000);
+  const onCredit = await api('POST', '/api/dealer/orders', {
+    ...d, body: { items: [{ itemId: thinner.id, packSize: '5 Lt.', quantity: 10 }], paymentMethod: 'credit' },
+  });
+  assert.equal(onCredit.status, 201);
+  assert.equal(onCredit.body.order.total, 11151);
+  assert.ok(onCredit.body.order.payment.dueOn);
+  assert.deepEqual(onCredit.body.credit, { limit: 30000, used: 11151, available: 18849 });
+  const tooMuch = await api('POST', '/api/dealer/orders', {
+    ...d, body: { items: [{ itemId: white.id, packSize: '20 Lt.', quantity: 3 }], paymentMethod: 'credit' },
+  });
+  assert.equal(tooMuch.body.error.code, 'insufficient_credit');
+
+  // The dealer sees only their own orders.
+  const mine = await api('GET', '/api/dealer/orders', d);
+  assert.deepEqual(mine.body.items.map((x) => x.orderNo), [onCredit.body.order.orderNo, order1.orderNo]);
+  assert.equal((await api('GET', `/api/dealer/orders/${crypto.randomUUID()}`, d)).status, 404);
+  assert.equal((await api('GET', '/api/admin/orders', d)).status, 401);
+
+  // Admin: list, review, move through the stages.
+  const adminList = await api('GET', '/api/admin/orders?status=placed', o);
+  assert.equal(adminList.body.counts.placed, 2);
+  assert.equal(adminList.body.items[0].dealer.dealerCode, dealer1.dealerCode);
+  const detail = await api('GET', `/api/admin/orders/${order1.id}`, o);
+  assert.deepEqual(detail.body.order.allowedStatuses, ['confirmed', 'cancelled']);
+  assert.equal(detail.body.order.items.length, 2);
+
+  const move = (id, body) => api('POST', `/api/admin/orders/${id}/status`, { ...o, body });
+  assert.equal((await move(order1.id, { status: 'delivered' })).status, 409);
+  assert.equal((await move(order1.id, { status: 'cancelled' })).status, 400);
+  assert.equal((await move(order1.id, { status: 'confirmed' })).status, 200);
+  assert.equal((await move(order1.id, { status: 'dispatched', note: 'LR 4471, ABC Transport' })).status, 200);
+  assert.equal((await move(order1.id, { status: 'delivered' })).status, 200);
+  const seen = await api('GET', `/api/dealer/orders/${order1.id}`, d);
+  assert.deepEqual([seen.body.order.status, seen.body.order.dispatchNote], ['delivered', 'LR 4471, ABC Transport']);
+
+  // Recording payment frees the dealer's credit.
+  const pay = (id, body) => api('POST', `/api/admin/orders/${id}/payment`, { ...o, body });
+  assert.equal((await pay(onCredit.body.order.id, { status: 'paid', note: 'NEFT ref 1' })).status, 200);
+  assert.equal((await api('GET', '/api/dealer/rewards', d)).body.credit.used, 0);
+  assert.equal((await move(onCredit.body.order.id, { status: 'cancelled', note: 'x' })).status, 409);
+  assert.equal((await api('GET', '/api/admin/orders/summary', o)).body.paymentsDue, 1);
+
+  // Levels follow purchases (19,700 + 9,450 before tax) and the limits an owner sets.
+  const badLevels = await api('PUT', '/api/admin/rewards/levels', {
+    ...o, body: { levels: [{ key: 'gold', minPurchase: 900000 }] },
+  });
+  assert.equal(badLevels.status, 400);
+  const levels = await api('PUT', '/api/admin/rewards/levels', { ...o, body: { levels: [{ key: 'gold', minPurchase: 25000 }] } });
+  assert.equal(levels.status, 200);
+
+  const mk = (levelKey, title) =>
+    api('POST', '/api/admin/rewards/benefits', { ...o, body: { levelKey, kind: 'gift', title, titleHi: 'उपहार' } });
+  const goldGift = (await mk('gold', 'Dinner set')).body.benefit;
+  const platinumGift = (await mk('platinum', 'Trip')).body.benefit;
+
+  const rewards = await api('GET', '/api/dealer/rewards', d);
+  assert.equal(rewards.body.purchases, 29150);
+  assert.equal(rewards.body.level.key, 'gold');
+  assert.equal(rewards.body.nextLevel.key, 'platinum');
+  assert.deepEqual(rewards.body.benefits.map((b) => [b.title, b.unlocked, b.request]), [
+    ['Dinner set', true, null],
+    ['Trip', false, null],
+  ]);
+
+  const ask = (id) => api('POST', `/api/dealer/benefits/${id}/request`, d);
+  assert.equal((await ask(platinumGift.id)).body.error.code, 'benefit_locked');
+  assert.equal((await ask(goldGift.id)).status, 201);
+  assert.equal((await ask(goldGift.id)).status, 409);
+
+  const requests = await api('GET', '/api/admin/rewards/requests?status=requested', o);
+  assert.equal(requests.body.items.length, 1);
+  const rid = requests.body.items[0].id;
+  const decide = (body) => api('POST', `/api/admin/rewards/requests/${rid}/status`, { ...o, body });
+  assert.equal((await decide({ status: 'delivered' })).status, 409);
+  assert.equal((await decide({ status: 'approved' })).status, 200);
+  assert.equal((await decide({ status: 'delivered' })).status, 200);
+  const after = await api('GET', '/api/dealer/rewards', d);
+  assert.equal(after.body.benefits[0].request.status, 'delivered');
+  // A benefit that has been requested cannot be deleted, only hidden.
+  assert.equal((await api('DELETE', `/api/admin/rewards/benefits/${goldGift.id}`, o)).status, 409);
+  assert.equal((await api('DELETE', `/api/admin/rewards/benefits/${platinumGift.id}`, o)).status, 204);
+
+  // The dealer can correct their own shop details; it is recorded.
+  const address = (await api('GET', '/api/dealer/me', d)).body.dealer.address;
+  const edited = await api('PATCH', '/api/dealer/me', { ...d, body: { address: 'Shop 14, Main Market' } });
+  assert.equal(edited.body.dealer.address, 'Shop 14, Main Market');
+  assert.equal((await api('PATCH', '/api/dealer/me', { ...d, body: { mobile: '12345' } })).status, 400);
+  await api('PATCH', '/api/dealer/me', { ...d, body: { address } });
+
+  const settings = await api('PUT', '/api/admin/rewards/settings', { ...o, body: { gstPercent: 18, creditDays: 45 } });
+  assert.equal(settings.body.creditDays, 45);
+});
+
 test('revoking access signs the dealer out without changing status', async () => {
   const revoke = await api('POST', `/api/admin/dealers/${dealer1.id}/revoke-access`, { token: ownerToken });
   assert.equal(revoke.status, 200);

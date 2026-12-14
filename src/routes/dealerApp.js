@@ -5,7 +5,7 @@ import { query, withTransaction } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { HttpError, badRequest, notFound, parse, unauthorized } from '../lib/errors.js';
 import { hashPassword, passwordSchema, verifyPassword } from '../lib/security.js';
-import { requireDealer } from '../middleware/auth.js';
+import { requireDealer, requirePasswordChanged } from '../middleware/auth.js';
 import { serializeDealerSelf } from '../services/dealers.js';
 import { CURRENT_PRICE_LIST_SQL, loadPriceList } from '../services/priceLists.js';
 import {
@@ -125,14 +125,6 @@ router.post('/auth/change-password', requireDealer, async (req, res) => {
 });
 
 router.get('/me', requireDealer, (req, res) => res.json({ dealer: serializeDealerSelf(req.dealer) }));
-
-/** A temporary password only unlocks the profile and the change-password call. */
-function requirePasswordChanged(req, res, next) {
-  if (req.dealer.must_change_password) {
-    throw new HttpError(403, 'Change your temporary password to continue.', { code: 'password_change_required' });
-  }
-  next();
-}
 
 router.get('/price-list', requireDealer, requirePasswordChanged, async (req, res) => {
   const { rows } = await query(CURRENT_PRICE_LIST_SQL);

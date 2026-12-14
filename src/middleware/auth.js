@@ -54,3 +54,11 @@ export async function requireDealer(req, res, next) {
   req.dealer = dealer;
   next();
 }
+
+/** A temporary password only unlocks the profile and the change-password call. */
+export function requirePasswordChanged(req, res, next) {
+  if (req.dealer.must_change_password) {
+    throw new HttpError(403, 'Change your temporary password to continue.', { code: 'password_change_required' });
+  }
+  next();
+}
