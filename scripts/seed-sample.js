@@ -179,6 +179,62 @@ if (workbook) {
   }
 }
 
+// --- sample price list -----------------------------------------------------------------------
+// Without a workbook and with nothing published, add a clearly labelled SAMPLE list so that orders
+// can be shown. Product names and prices here are made up; import the real workbook to replace it.
+const SAMPLE_LIST = [
+  ['N.C. Automotive Finish', 'Nitrocellulose top coats', ['20 Lt.', '4 Lt.', '1 Lt.'], [
+    ['A', 'Black / White', [6400, 1340, 352]], ['B', 'Standard Shades', [6950, 1450, 380]],
+    ['C', 'Metallic Silver', [7600, 1590, 415]], ['D', 'Clear Lacquer', [6100, 1280, 336]],
+  ]],
+  ['P.U. Wood Finish', 'Two-pack polyurethane, interior and exterior', ['20 Lt.', '4 Lt.', '1 Lt.'], [
+    ['A', 'Clear Gloss', [9800, 2040, 528]], ['B', 'Clear Matt', [10150, 2110, 546]],
+    ['C', 'Sanding Sealer', [7900, 1650, 428]], ['D', 'White Primer', [8400, 1750, 455]],
+  ]],
+  ['Melamine Finish', 'Acid-catalysed wood coatings', ['20 Lt.', '4 Lt.', '1 Lt.'], [
+    ['A', 'Gloss', [5600, 1170, 305]], ['B', 'Matt', [5850, 1220, 318]], ['C', 'Sealer', [4900, 1030, 268]],
+  ]],
+  ['Synthetic Enamel', 'General purpose enamel', ['20 Lt.', '4 Lt.', '1 Lt.'], [
+    ['A', 'White', [4700, 985, 258]], ['B', 'Black', [4300, 905, 236]],
+    ['C', 'Signal Red', [5150, 1075, 281]], ['D', 'Golden Yellow', [5050, 1055, 276]],
+  ]],
+  ['Primers & Surfacers', 'Undercoats for metal and wood', ['20 Lt.', '4 Lt.', '1 Lt.'], [
+    ['A', 'Red Oxide Primer', [2950, 625, 165]], ['B', 'Grey Surfacer', [3400, 715, 188]], ['C', 'Wood Primer', [3150, 660, 174]],
+  ]],
+  ['Thinners', 'Solvents and reducers', ['200 Lt.', '20 Lt.', '5 Lt.'], [
+    ['A', 'N.C. Thinner', [21500, 2250, 590]], ['B', 'P.U. Thinner', [26800, 2790, 725]], ['C', 'General Purpose Thinner', [17900, 1880, 495]],
+  ]],
+  ['Putty & Fillers', 'Surface preparation', ['20 Kg', '5 Kg', '1 Kg'], [
+    ['A', 'N.C. Putty Grey', [2600, 680, 145]], ['B', 'Polyester Putty', [5200, 1340, 282]],
+  ]],
+  ['Stains', 'Wood stains, spirit based', ['5 Lt.', '1 Lt.', '500 ml'], [
+    ['A', 'Walnut', [2350, 495, 258]], ['B', 'Teak', [2350, 495, 258]], ['C', 'Rosewood', [2450, 515, 268]],
+  ]],
+];
+const { rows: anyPublished } = await query(`SELECT 1 FROM price_lists WHERE status = 'published' AND effective_from <= current_date`);
+if (!workbook && !anyPublished.length) {
+  const { rows: admins } = await query(`SELECT id FROM admin_users WHERE email = 'admin@example.test'`);
+  const by = admins[0]?.id ?? null;
+  const { rows: list } = await query(
+    `INSERT INTO price_lists (list_number, title, company, effective_from, status, terms, created_by, published_at, published_by, created_at)
+     VALUES ('SAMPLE-01', 'Sample dealer price list (example prices)', 'Sample data', current_date - 60, 'published', $1, $2,
+             now() - interval '60 days', $2, now() - interval '61 days') RETURNING id`,
+    [JSON.stringify(['Sample list for demonstration. Prices are examples, not real.', 'Prices exclude GST.']), by],
+  );
+  for (const [si, [title, description, packs, items]] of SAMPLE_LIST.entries()) {
+    const { rows: sec } = await query(
+      `INSERT INTO price_sections (price_list_id, position, title, description, pack_sizes) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [list[0].id, si, title, description, JSON.stringify(packs)],
+    );
+    for (const [ii, [code, name, prices]] of items.entries()) {
+      await query(`INSERT INTO price_items (section_id, position, kind, code, name, prices) VALUES ($1, $2, 'item', $3, $4, $5)`, [
+        sec[0].id, ii, code, name, JSON.stringify(Object.fromEntries(packs.map((pk, i) => [pk, prices[i]]))),
+      ]);
+    }
+  }
+  lists += 1;
+}
+
 // --- orders, credit, benefits ---------------------------------------------------------------
 // Needs a published price list. Dealers act through the same API the mobile app uses.
 const BENEFITS = [
